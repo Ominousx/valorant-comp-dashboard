@@ -56,6 +56,17 @@ st.markdown(f"""
 st.title("Valorant Scrim Dashboard")
 st.image("tyloo_logo.png", width=100)
 
+def clean_players(df):
+    """Merge spellings that differ only by spacing, capitals or hidden characters."""
+    if 'Player' in df.columns:
+        names = (df['Player'].str.normalize('NFKC')
+                 .str.replace(r'[​-‍﻿]', '', regex=True)
+                 .str.split().str.join(' '))
+        key = names.str.casefold()
+        common = names.groupby(key).agg(lambda x: x.mode().iloc[0])
+        df['Player'] = key.map(common)
+    return df
+
 # ── Load CSVs ──────────────────────────────────────────────────────────────────
 try:
     form_df = pd.read_csv("form.csv")
@@ -174,7 +185,7 @@ except Exception as e:
     st.warning(f"⚠️ Couldn't load/aggregate Advanced_Data-_Sheet1.csv: {e}")
 
 try:
-    foracs_df = pd.read_csv("foracs.csv")
+    foracs_df = clean_players(pd.read_csv("foracs.csv"))
 except Exception as e:
     foracs_df = pd.DataFrame()
     st.warning(f"⚠️ Couldn't load foracs.csv: {e}")
@@ -867,7 +878,7 @@ if st.session_state.active_tab == 3:
 if st.session_state.active_tab == 4:
     st.subheader("🧑‍💼 Player Agent Stats")
     try:
-        player_df = pd.read_csv("form.csv")
+        player_df = clean_players(pd.read_csv("form.csv"))
     except Exception as e:
         st.warning(f"Could not load player data: {e}")
         player_df = pd.DataFrame()
@@ -914,7 +925,7 @@ if st.session_state.active_tab == 4:
 if st.session_state.active_tab == 5:
     st.subheader("🎚 Player vs VCT Benchmark Comparison")
     try:
-        player_df = pd.read_csv("form.csv")
+        player_df = clean_players(pd.read_csv("form.csv"))
     except Exception as e:
         st.warning(f"Could not load player data: {e}")
         player_df = pd.DataFrame()
