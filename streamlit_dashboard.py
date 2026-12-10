@@ -60,6 +60,7 @@ st.image("tyloo_logo.png", width=100)
 try:
     form_df = pd.read_csv("form.csv")
     form_df = form_df[['Column 1', 'Agent', 'Result']].dropna().reset_index(drop=True)
+    form_df['Result'] = form_df['Result'].str.strip().replace({'Lost': 'Loss'})
 except Exception as e:
     form_df = pd.DataFrame()
     st.warning(f"⚠️ Couldn't load form.csv: {e}")
@@ -72,12 +73,11 @@ def load_and_aggregate_matches(path="Advanced_Data-_Sheet1.csv"):
     for col in ['Result', 'Side', 'Site', 'Plant XvY', 'Pistol']:
         if col in raw.columns:
             raw[col] = raw[col].astype(str).str.strip().replace('nan', '')
+    raw['Result'] = raw['Result'].replace({'Lost': 'Loss'})
 
     records = []
     for (map_name, team, date), match in raw.groupby(['Map', 'Team', 'Date'], sort=False):
         match = match.sort_values('Round').reset_index(drop=True)
-        tier = match['Tier'].dropna().iloc[0] if 'Tier' in match.columns and match['Tier'].notna().any() else None
-
         r1  = match[match['Round'] == 1].iloc[0]  if len(match[match['Round'] == 1])  > 0 else None
         r13 = match[match['Round'] == 13].iloc[0] if len(match[match['Round'] == 13]) > 0 else None
         first_pistol  = 1 if (r1  is not None and r1['Result'].lower()  == 'win') else 0
@@ -111,8 +111,8 @@ def load_and_aggregate_matches(path="Advanced_Data-_Sheet1.csv"):
         planted    = match[(match['Time at Plant'].notna()) & (match['Time at Plant'].astype(str).str.strip() != '')]
         atk_plants = planted[planted['Side'] == 'Attack']
         def_plants = planted[planted['Side'] == 'Defence']
-        atk_pp = round((atk_plants['Result'].str.lower() == 'win').sum() / len(atk_plants), 2) if len(atk_plants) > 0 else 0
-        def_pp = round((def_plants['Result'].str.lower() == 'win').sum() / len(def_plants), 2) if len(def_plants) > 0 else 0
+        atk_pp = round((atk_plants['Result'].str.lower() == 'win').sum() / len(atk_plants), 2) if len(atk_plants) > 0 else None
+        def_pp = round((def_plants['Result'].str.lower() == 'win').sum() / len(def_plants), 2) if len(def_plants) > 0 else None
 
         site_pp = {}
         for site in ['A', 'B', 'C']:
@@ -132,7 +132,7 @@ def load_and_aggregate_matches(path="Advanced_Data-_Sheet1.csv"):
             'Atk_PP_Success': atk_pp, 'Def_PP_Success': def_pp,
             **site_pp,
             'Atk 2nd': atk_2nd, 'Def 2nd': def_2nd,
-            'Outcome': outcome, 'Tier': tier,
+            'Outcome': outcome,
         })
 
     out = pd.DataFrame(records)
@@ -143,7 +143,7 @@ def load_and_aggregate_matches(path="Advanced_Data-_Sheet1.csv"):
         'Atk_PP_Success', 'Def_PP_Success',
         'Atk_PP_A', 'Atk_PP_B', 'Atk_PP_C',
         'Def_PP_A', 'Def_PP_B', 'Def_PP_C',
-        'Atk 2nd', 'Def 2nd', 'Outcome', 'Tier'
+        'Atk 2nd', 'Def 2nd', 'Outcome'
     ]
     out = out[[c for c in col_order if c in out.columns]]
     return out
@@ -157,10 +157,9 @@ def load_raw_rounds(path="Advanced_Data-_Sheet1.csv"):
     for col in ['Result', 'Side', 'Site', 'Plant XvY', 'Pistol', 'Team', 'Map']:
         if col in raw.columns:
             raw[col] = raw[col].astype(str).str.strip().replace('nan', '')
+    raw['Result'] = raw['Result'].replace({'Lost': 'Loss'})
     if 'Date' in raw.columns:
         raw['Date'] = pd.to_datetime(raw['Date'], errors='coerce')
-    if 'Tier' in raw.columns:
-        raw['Tier'] = pd.to_numeric(raw['Tier'], errors='coerce')
     # Mark plant rounds
     raw['Planted'] = raw['Time at Plant'].notna() & (raw['Time at Plant'].astype(str).str.strip() != '')
     return raw
@@ -168,10 +167,6 @@ def load_raw_rounds(path="Advanced_Data-_Sheet1.csv"):
 try:
     score_df = load_and_aggregate_matches("Advanced_Data-_Sheet1.csv")
     score_df['Date'] = pd.to_datetime(score_df['Date'], errors='coerce')
-    if 'Tier' in score_df.columns:
-        score_df['Tier'] = pd.to_numeric(score_df['Tier'], errors='coerce').fillna(1).astype(int)
-    else:
-        score_df['Tier'] = 1
     rounds_df = load_raw_rounds("Advanced_Data-_Sheet1.csv")
 except Exception as e:
     score_df = pd.DataFrame()
@@ -183,37 +178,6 @@ try:
 except Exception as e:
     foracs_df = pd.DataFrame()
     st.warning(f"⚠️ Couldn't load foracs.csv: {e}")
-
-# ── Sidebar Tier Filter ────────────────────────────────────────────────────────
-TIER_LABELS = {1: "Tier 1 — Top", 2: "Tier 2 — Mid", 3: "Tier 3 — Lower"}
-TIER_COLORS = {1: "#E63946", 2: "#9ca3af", 3: "#9a3412"}
-
-with st.sidebar:
-    st.markdown("## 🏆 Scrim Tier Filter")
-    st.markdown("Filter all stats by opponent tier:")
-    available_tiers = sorted(score_df['Tier'].unique()) if not score_df.empty else [1, 2, 3]
-    selected_tiers = st.multiselect(
-        "Select Tier(s)", options=available_tiers, default=available_tiers,
-        format_func=lambda t: TIER_LABELS.get(t, f"Tier {t}"),
-        key="global_tier_filter"
-    )
-    if not selected_tiers:
-        st.warning("⚠️ No tier selected — showing all data.")
-        selected_tiers = available_tiers
-    if not score_df.empty:
-        st.markdown("---")
-        st.markdown("**Games per tier:**")
-        for t in available_tiers:
-            count = len(score_df[score_df['Tier'] == t])
-            wr = score_df[score_df['Tier'] == t]['Outcome'].str.lower().eq('win').mean()
-            color = TIER_COLORS.get(t, "#ffffff")
-            st.markdown(
-                f"<span style='color:{color};font-weight:700'>Tier {t}</span> — "
-                f"{count} games · {wr*100:.0f}% WR",
-                unsafe_allow_html=True
-            )
-
-score_df_filtered = score_df[score_df['Tier'].isin(selected_tiers)].copy() if not score_df.empty else score_df.copy()
 
 # ── Tab navigation ─────────────────────────────────────────────────────────────
 if 'active_tab' not in st.session_state:
@@ -259,32 +223,24 @@ for idx, (col, icon, name) in enumerate(zip(cols, icons, tab_names)):
 
 st.markdown("<hr style='margin:0.5rem 0;'>", unsafe_allow_html=True)
 
-def tier_badge_html(tiers):
-    badges = ""
-    for t in sorted(tiers):
-        color = TIER_COLORS.get(t, "#aaa")
-        badges += f"<span style='background:{color};color:{'#000' if t==1 else '#fff'};padding:2px 9px;border-radius:4px;font-weight:700;font-size:12px;margin-right:4px;'>T{t}</span>"
-    return f"<div style='margin-bottom:0.5rem'>Showing: {badges}</div>"
-
 # ── TAB 0: OVERVIEW ────────────────────────────────────────────────────────────
 if st.session_state.active_tab == 0:
-    st.markdown(tier_badge_html(selected_tiers), unsafe_allow_html=True)
     st.markdown("### 📅 Filter by Date Range")
 
-    if not score_df_filtered.empty and 'Date' in score_df_filtered.columns:
-        min_date = score_df_filtered['Date'].min().date()
-        max_date = score_df_filtered['Date'].max().date()
+    if not score_df.empty and 'Date' in score_df.columns:
+        min_date = score_df['Date'].min().date()
+        max_date = score_df['Date'].max().date()
         date_range = st.date_input("Select Date Range", value=(min_date, max_date), min_value=min_date, max_value=max_date, key="overview_date_range")
         if isinstance(date_range, tuple) and len(date_range) == 2:
             start_date_overview, end_date_overview = date_range
         else:
             start_date_overview = end_date_overview = date_range
-        filtered_score = score_df_filtered[
-            (score_df_filtered['Date'].dt.date >= start_date_overview) &
-            (score_df_filtered['Date'].dt.date <= end_date_overview)
+        filtered_score = score_df[
+            (score_df['Date'].dt.date >= start_date_overview) &
+            (score_df['Date'].dt.date <= end_date_overview)
         ]
     else:
-        filtered_score = score_df_filtered
+        filtered_score = score_df
 
     st.subheader("Map Overview: Total Games, Wins, Draws, Losses, Win Rate")
     if not filtered_score.empty:
@@ -317,39 +273,11 @@ if st.session_state.active_tab == 0:
         )
         st.plotly_chart(fig_map_wr, use_container_width=True)
 
-        st.markdown("### 📊 Win Rate by Map × Tier")
-        tier_map_summary = score_df_filtered[
-            (score_df_filtered['Date'].dt.date >= start_date_overview) &
-            (score_df_filtered['Date'].dt.date <= end_date_overview)
-        ].groupby(['Map', 'Tier']).agg(
-            Games=('Outcome', 'count'),
-            Wins=('Outcome', lambda x: (x.str.lower() == 'win').sum())
-        ).reset_index()
-        tier_map_summary['Win Rate %'] = tier_map_summary['Wins'] / tier_map_summary['Games'] * 100
-        tier_map_summary['Tier Label'] = tier_map_summary['Tier'].map(lambda t: f"Tier {t}")
-        fig_tier = px.bar(
-            tier_map_summary, x='Map', y='Win Rate %', color='Tier Label',
-            color_discrete_map={'Tier 1': '#E63946', 'Tier 2': '#9ca3af', 'Tier 3': '#9a3412'},
-            barmode='group',
-            text=tier_map_summary['Win Rate %'].apply(lambda x: f"{x:.0f}%"),
-            title="Win Rate by Map & Tier"
-        )
-        fig_tier.update_traces(textposition='outside', marker_line_color='#333', marker_line_width=1)
-        fig_tier.update_layout(
-            plot_bgcolor='#000000', paper_bgcolor='#000000',
-            font=dict(family='Rajdhani', color='#E63946'),
-            title_font=dict(size=18, color='#E63946'),
-            xaxis=dict(tickfont=dict(color='#fff'), gridcolor='#333'),
-            yaxis=dict(range=[0, 110], tickfont=dict(color='#fff'), gridcolor='#333'),
-            legend=dict(font=dict(color='#fff'))
-        )
-        st.plotly_chart(fig_tier, use_container_width=True)
     else:
-        st.info("No scrim data for the selected tiers / date range.")
+        st.info("No scrim data for the selected date range.")
 
 # ── TAB 1: COMPOSITIONS ────────────────────────────────────────────────────────
 if st.session_state.active_tab == 1:
-    st.markdown(tier_badge_html(selected_tiers), unsafe_allow_html=True)
     st.subheader("🥷 Top 5-agent Composition Win Rates by Map")
     if not form_df.empty:
         valid_maps = []
@@ -360,7 +288,7 @@ if st.session_state.active_tab == 1:
         valid_maps = sorted(set(valid_maps))
         selected_map = st.selectbox("Select a map:", valid_maps)
         teams = []
-        filtered_dates = set(score_df_filtered['Date'])
+        filtered_dates = set(score_df['Date'])
         for i in range(0, len(form_df) - 4, 5):
             block = form_df.iloc[i:i+5]
             map_match = block['Column 1'].iloc[0]
@@ -370,11 +298,11 @@ if st.session_state.active_tab == 1:
                 block['Result'].nunique() == 1 and block['Column 1'].iloc[0] == selected_map
             ):
                 match_filter = (
-                    (score_df_filtered['Map'] == map_match) &
-                    (score_df_filtered['Outcome'].str.lower() == result_match.lower()) &
-                    (score_df_filtered['Date'].isin(filtered_dates))
+                    (score_df['Map'] == map_match) &
+                    (score_df['Outcome'].str.lower() == result_match.lower()) &
+                    (score_df['Date'].isin(filtered_dates))
                 )
-                if not score_df_filtered[match_filter].empty:
+                if not score_df[match_filter].empty:
                     agents = tuple(sorted(block['Agent'].tolist()))
                     teams.append({'Composition': agents, 'Result': result_match})
         df_comp = pd.DataFrame(teams)
@@ -433,7 +361,7 @@ if st.session_state.active_tab == 1:
                 </div>
                 """, unsafe_allow_html=True)
         else:
-            st.info(f"No composition data for {selected_map} in selected tiers.")
+            st.info(f"No composition data for {selected_map}.")
 
     st.subheader("📊 Win Rate by Agent by Player")
     if not foracs_df.empty and 'Result' in foracs_df.columns:
@@ -494,19 +422,18 @@ if st.session_state.active_tab == 1:
 
 # ── TAB 2: ROUND INSIGHTS ──────────────────────────────────────────────────────
 if st.session_state.active_tab == 2:
-    st.markdown(tier_badge_html(selected_tiers), unsafe_allow_html=True)
     st.subheader("📈 Round Insights")
-    if not score_df_filtered.empty:
-        maps  = sorted(score_df_filtered['Map'].dropna().unique())
+    if not score_df.empty:
+        maps  = sorted(score_df['Map'].dropna().unique())
         # FIX: use .dt.date to strip time component from dropdown
-        dates = sorted(score_df_filtered['Date'].dropna().dt.date.unique())
+        dates = sorted(score_df['Date'].dropna().dt.date.unique())
 
         col1, col2 = st.columns(2)
         selected_map = col1.selectbox("Filter by Map", ["All"] + maps)
         start_date   = col1.selectbox("Start Date", dates, format_func=lambda d: d.strftime("%Y-%m-%d"), key="insight_start")
         end_date     = col2.selectbox("End Date", dates, index=len(dates)-1, format_func=lambda d: d.strftime("%Y-%m-%d"), key="insight_end")
 
-        filtered_df = score_df_filtered.copy()
+        filtered_df = score_df.copy()
         if selected_map != "All":
             filtered_df = filtered_df[filtered_df['Map'] == selected_map]
         if start_date and end_date:
@@ -595,7 +522,7 @@ if st.session_state.active_tab == 2:
         st.plotly_chart(fig, use_container_width=True)
 
         # Post-plant stacked chart
-        if 'Atk_PP_Success' in score_df_filtered.columns and 'Def_PP_Success' in score_df_filtered.columns:
+        if 'Atk_PP_Success' in score_df.columns and 'Def_PP_Success' in score_df.columns:
             st.markdown("### 📊 Post-Plant Success Rate by Map")
             pp_df = filtered_df.groupby('Map').agg({
                 'Atk_PP_Success': 'mean',
@@ -614,18 +541,18 @@ if st.session_state.active_tab == 2:
             pp_df.rename(columns=label_map, inplace=True)
             pp_df_long = pp_df.melt(id_vars='Map', var_name='Side', value_name='Post-Plant Success (%)')
             fig_pp = px.bar(
-                pp_df_long, x='Map', y='Post-Plant Success (%)', color='Side', barmode='stack',
+                pp_df_long, x='Map', y='Post-Plant Success (%)', color='Side', barmode='group',
                 text=pp_df_long['Post-Plant Success (%)'].apply(lambda x: f"{x:.1f}%"),
-                title="Post-Plant Success Rate (Stacked Atk + Def)",
+                title="Post-Plant Success Rate (Attack vs Retake)",
                 color_discrete_map={'Post Plant': '#E63946', 'Retakes': '#ffffff'}
             )
-            fig_pp.update_traces(textposition='inside', marker_line_color='#333333', marker_line_width=1.2)
+            fig_pp.update_traces(textposition='outside', marker_line_color='#333333', marker_line_width=1.2)
             fig_pp.update_layout(
                 plot_bgcolor='#000000', paper_bgcolor='#000000',
                 font=dict(family='Rajdhani', size=14, color='#E63946'),
                 title_font=dict(size=20, color='#E63946'),
                 xaxis=dict(tickangle=-25, gridcolor='#333333', tickfont=dict(color='#fff')),
-                yaxis=dict(range=[0, 100], gridcolor='#333333', tickfont=dict(color='#fff')),
+                yaxis=dict(range=[0, 115], gridcolor='#333333', tickfont=dict(color='#fff')),
                 legend=dict(font=dict(color='#fff'))
             )
             st.plotly_chart(fig_pp, use_container_width=True)
@@ -634,7 +561,7 @@ if st.session_state.active_tab == 2:
         if not rounds_df.empty:
             st.markdown("### 📍 Post-Plant Success by Site")
 
-            rd = rounds_df[rounds_df['Tier'].fillna(1).astype(int).isin(selected_tiers)].copy() if 'Tier' in rounds_df.columns else rounds_df.copy()
+            rd = rounds_df.copy()
             if start_date and end_date:
                 rd = rd[(rd['Date'] >= pd.Timestamp(start_date)) & (rd['Date'] <= pd.Timestamp(end_date))]
 
@@ -709,11 +636,11 @@ if st.session_state.active_tab == 2:
         st.markdown("### ⏱️ Attack Tempo & Win Rate")
         st.markdown(
             "Rounds bucketed by time of first engagement on attack. "
-            "Round starts at **1:40** — lower time remaining = earlier/more aggressive entry."
+            "Round starts at **1:40** — less time remaining = later entry."
         )
 
         if not rounds_df.empty:
-            tempo_rd = rounds_df[rounds_df['Tier'].fillna(1).astype(int).isin(selected_tiers)].copy() if 'Tier' in rounds_df.columns else rounds_df.copy()
+            tempo_rd = rounds_df.copy()
             tempo_rd = tempo_rd[tempo_rd['Side'] == 'Attack'].copy()
             if selected_map != "All":
                 tempo_rd = tempo_rd[tempo_rd['Map'] == selected_map]
@@ -731,8 +658,8 @@ if st.session_state.active_tab == 2:
             tempo_rd = tempo_rd.dropna(subset=['engage_secs'])
 
             bins   = [0,    40,           60,             75,           100]
-            labels = ['Very Early (≤0:40)', 'Early (0:41–1:00)', 'Mid (1:01–1:15)', 'Late (1:16–1:40)']
-            tempo_rd['Tempo'] = pd.cut(tempo_rd['engage_secs'], bins=bins, labels=labels)
+            labels = ['Very Late (≤0:40)', 'Late (0:41–1:00)', 'Mid (1:01–1:15)', 'Early (1:16–1:40)']
+            tempo_rd['Tempo'] = pd.cut(tempo_rd['engage_secs'], bins=bins, labels=labels, include_lowest=True)
 
             if not tempo_rd.empty:
                 # ── Overall tempo line chart ──────────────────────────────────
@@ -743,10 +670,10 @@ if st.session_state.active_tab == 2:
                 tempo_overall['Win Rate %'] = (tempo_overall['Wins'] / tempo_overall['Rounds'] * 100).round(1)
 
                 TEMPO_COLORS = {
-                    'Very Early (≤0:40)':   '#60a5fa',
-                    'Early (0:41–1:00)':    '#34d399',
+                    'Very Late (≤0:40)':   '#60a5fa',
+                    'Late (0:41–1:00)':    '#34d399',
                     'Mid (1:01–1:15)':      '#E63946',
-                    'Late (1:16–1:40)':     '#f97316',
+                    'Early (1:16–1:40)':     '#f97316',
                 }
 
                 # FIX: line chart instead of bar chart
@@ -849,21 +776,21 @@ if st.session_state.active_tab == 2:
             else:
                 st.info("No attack tempo data for selected filters.")
     else:
-        st.info("No data for selected tiers.")
+        st.info("No scrim data.")
 
 # ── TAB 3: PISTOL ──────────────────────────────────────────────────────────────
 if st.session_state.active_tab == 3:
-    st.markdown(tier_badge_html(selected_tiers), unsafe_allow_html=True)
     st.subheader("🔫 Pistol Round Win Rate by Map")
-    if not score_df_filtered.empty:
-        min_date = score_df_filtered['Date'].min()
-        max_date = score_df_filtered['Date'].max()
-        start_date, end_date = st.date_input(
+    if not score_df.empty:
+        min_date = score_df['Date'].min()
+        max_date = score_df['Date'].max()
+        picked = st.date_input(
             "Select Date Range", value=(min_date, max_date), min_value=min_date, max_value=max_date
         )
-        filtered_df = score_df_filtered[
-            (score_df_filtered['Date'] >= pd.to_datetime(start_date)) &
-            (score_df_filtered['Date'] <= pd.to_datetime(end_date))
+        start_date, end_date = picked if len(picked) == 2 else (picked[0], picked[0])
+        filtered_df = score_df[
+            (score_df['Date'] >= pd.to_datetime(start_date)) &
+            (score_df['Date'] <= pd.to_datetime(end_date))
         ]
         filtered_df['Total Pistols Won'] = filtered_df['First Pistol'] + filtered_df['Second Pistol']
         grouped = filtered_df.groupby('Map').agg(
@@ -934,7 +861,7 @@ if st.session_state.active_tab == 3:
                         title_font=dict(size=18, color='#E63946'), legend=dict(font=dict(color='#ffffff')))
                     st.plotly_chart(fig_pie_loss, use_container_width=True)
     else:
-        st.info("No data for selected tiers.")
+        st.info("No scrim data.")
 
 # ── TAB 4: PLAYER STATS ────────────────────────────────────────────────────────
 if st.session_state.active_tab == 4:
@@ -1077,13 +1004,13 @@ if st.session_state.active_tab == 5:
 
             agent_stats = filtered.groupby('Agent').agg(
                 Rounds=('Rounds','sum'), Kills=('Kills','sum'), Deaths=('Deaths','sum'),
-                Multi_Kills=('Multi_Kills','mean'), Assists=('Assists','mean'),
+                Multi_Kills=('Multi_Kills','mean'), Assists=('Assists','mean'), Assist_Total=('Assists','sum'),
                 ACS=('ACS','mean'), FK=('FK','sum'), FBSR=('FBSR','mean'),
                 FKPR=('FKPR','mean'), KPR=('KPR','mean'), Atk_Entry=('Atk_Entry','mean'),
                 FD=('FD','mean'), Anchor_Time=('Anchor_Time','mean')
             ).reset_index()
             agent_stats['K/D Ratio']     = agent_stats['Kills'] / agent_stats['Deaths'].replace(0, float('nan'))
-            agent_stats['K+A per Round'] = (agent_stats['Kills'] + agent_stats['Assists']) / agent_stats['Rounds'].replace(0, float('nan'))
+            agent_stats['K+A per Round'] = (agent_stats['Kills'] + agent_stats['Assist_Total']) / agent_stats['Rounds'].replace(0, float('nan'))
             agent_stats['Role']          = agent_stats['Agent'].map(agent_roles)
 
             selected_role = st.selectbox("Select Role:", sorted(vct_benchmarks.keys()), key='compare_role')
@@ -1096,7 +1023,7 @@ if st.session_state.active_tab == 5:
                     if stat == 'FK':
                         player_avg[stat] = (role_agents['FK'].sum() / role_agents['Rounds'].sum()) if role_agents['Rounds'].sum() > 0 else 0
                     elif stat == 'K+A per Round':
-                        player_avg[stat] = (role_agents['Kills'].sum() + role_agents['Assists'].sum()) / role_agents['Rounds'].sum()
+                        player_avg[stat] = (role_agents['Kills'].sum() + role_agents['Assist_Total'].sum()) / role_agents['Rounds'].sum()
                     elif stat == 'K/D Ratio':
                         player_avg[stat] = role_agents['Kills'].sum() / role_agents['Deaths'].replace(0, float('nan')).sum()
                     else:
@@ -1118,7 +1045,8 @@ if st.session_state.active_tab == 5:
                     bmark = benchmark[stat]
                     diff  = val - bmark
                     sign  = '+' if diff >= 0 else ''
-                    color = "#14532d" if diff >= 0 else "#7f1d1d"
+                    better = diff <= 0 if stat == 'FD' else diff >= 0
+                    color = "#22c55e" if better else "#ef4444"
                     if stat in ['FBSR','FKPR','Atk_Entry']:
                         raw_values.append(f"<span style='color:{color}'><b>{stat}</b>: {sign}{diff*100:.1f}%</span>")
                     else:
