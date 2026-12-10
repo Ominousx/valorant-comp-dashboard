@@ -66,11 +66,11 @@ except Exception as e:
     st.warning(f"⚠️ Couldn't load form.csv: {e}")
 
 @st.cache_data
-def load_and_aggregate_matches(path="Advanced_Data-_Sheet1.csv"):
+def load_and_aggregate_matches(path="Advanced_Data-_Sheet1.csv", mtime=None):
     """Read round-level data and aggregate into match-level rows."""
     raw = pd.read_csv(path)
     raw.columns = raw.columns.str.strip()
-    for col in ['Result', 'Side', 'Site', 'Plant XvY', 'Pistol']:
+    for col in ['Result', 'Side', 'Site', 'Plant XvY', 'Pistol', 'Team', 'Map']:
         if col in raw.columns:
             raw[col] = raw[col].astype(str).str.strip().replace('nan', '')
     raw['Result'] = raw['Result'].replace({'Lost': 'Loss'})
@@ -150,7 +150,7 @@ def load_and_aggregate_matches(path="Advanced_Data-_Sheet1.csv"):
 
 
 @st.cache_data
-def load_raw_rounds(path="Advanced_Data-_Sheet1.csv"):
+def load_raw_rounds(path="Advanced_Data-_Sheet1.csv", mtime=None):
     """Return cleaned round-level data for round-grain analyses (e.g. site post-plant)."""
     raw = pd.read_csv(path)
     raw.columns = raw.columns.str.strip()
@@ -165,9 +165,9 @@ def load_raw_rounds(path="Advanced_Data-_Sheet1.csv"):
     return raw
 
 try:
-    score_df = load_and_aggregate_matches("Advanced_Data-_Sheet1.csv")
+    score_df = load_and_aggregate_matches("Advanced_Data-_Sheet1.csv", os.path.getmtime("Advanced_Data-_Sheet1.csv"))
     score_df['Date'] = pd.to_datetime(score_df['Date'], errors='coerce')
-    rounds_df = load_raw_rounds("Advanced_Data-_Sheet1.csv")
+    rounds_df = load_raw_rounds("Advanced_Data-_Sheet1.csv", os.path.getmtime("Advanced_Data-_Sheet1.csv"))
 except Exception as e:
     score_df = pd.DataFrame()
     rounds_df = pd.DataFrame()
@@ -896,61 +896,19 @@ if st.session_state.active_tab == 4:
         if not filtered.empty:
             agent_stats = filtered.groupby('Agent').agg(
                 Rounds=('Rounds','sum'), Kills=('Kills','sum'), Deaths=('Deaths','sum'),
-                Assists=('Assists','sum'), ACS=('ACS','mean'), FK=('FK','sum'),
+                Assists=('Assists','sum'), FK=('FK','sum'),
                 Plants=('Plants','sum'), FD=('FD','sum'), FD_Def=('FD Def','sum') if 'FD Def' in filtered.columns else ('FD','sum')
             ).reset_index()
             agent_stats['K/D Ratio']     = agent_stats['Kills'] / agent_stats['Deaths'].replace(0, float('nan'))
             agent_stats['K+A per Round'] = (agent_stats['Kills'] + agent_stats['Assists']) / agent_stats['Rounds'].replace(0, float('nan'))
             agent_stats['FK-FD']         = agent_stats['FK'] - agent_stats['FD']
-            display_df = agent_stats.round(2)[['Agent','Rounds','Kills','Deaths','Assists','ACS','FK-FD','Plants','K/D Ratio','K+A per Round']]
+            display_df = agent_stats.round(2)[['Agent','Rounds','Kills','Deaths','Assists','FK-FD','Plants','K/D Ratio','K+A per Round']]
             st.markdown(f"### 🔍 Agent Performance for {selected_player} ({start_date} → {end_date})")
             st.dataframe(display_df, use_container_width=True)
         else:
             st.info("No data for this player in the selected filters.")
     else:
         st.warning("No player stats found in form.csv")
-
-    with st.expander("🐝 Player ACS Beeswarm Plot"):
-        import seaborn as sns
-        import matplotlib.pyplot as plt
-        df_bee = pd.read_csv("foracs.csv")
-        df_bee['Date'] = pd.to_datetime(df_bee['Date'], errors='coerce')
-        df_bee['ACS']  = pd.to_numeric(df_bee['ACS'], errors='coerce')
-        players_bee = sorted(df_bee['Player'].dropna().unique())
-        agents_bee  = sorted(df_bee['Agent'].dropna().unique())
-        maps_bee    = sorted(df_bee['Map'].dropna().unique())
-        dates_bee   = sorted(df_bee['Date'].dropna().dt.date.unique())
-        col1, col2 = st.columns(2)
-        selected_player_bee = col1.selectbox("Select Player", players_bee, key='bee_player')
-        selected_agents_bee = col2.multiselect("Filter by Agent(s)", agents_bee, default=agents_bee)
-        selected_maps_bee   = st.multiselect("Filter by Map(s)", maps_bee, default=maps_bee)
-        start_date_bee = st.date_input("Start Date", value=min(dates_bee), min_value=min(dates_bee), max_value=max(dates_bee), key='bee_start')
-        end_date_bee   = st.date_input("End Date",   value=max(dates_bee), min_value=min(dates_bee), max_value=max(dates_bee), key='bee_end')
-        filtered_bee = df_bee[
-            (df_bee['Player'] == selected_player_bee) &
-            (df_bee['Agent'].isin(selected_agents_bee)) &
-            (df_bee['Map'].isin(selected_maps_bee)) &
-            (df_bee['Date'].dt.date >= start_date_bee) &
-            (df_bee['Date'].dt.date <= end_date_bee)
-        ]
-        if not filtered_bee.empty:
-            avg_acs = filtered_bee['ACS'].mean()
-            fig_bee, ax = plt.subplots(figsize=(10, 5))
-            fig_bee.patch.set_facecolor('#000000')
-            ax.set_facecolor('#000000')
-            ax.spines['top'].set_visible(False); ax.spines['right'].set_visible(False)
-            ax.spines['left'].set_color('#ffffff'); ax.spines['bottom'].set_color('#ffffff')
-            palette = sns.color_palette("husl", len(filtered_bee['Agent'].unique()))
-            sns.swarmplot(data=filtered_bee, x='Map', y='ACS', hue='Agent', palette=palette, ax=ax)
-            ax.axhline(avg_acs, color='#E63946', linestyle='--', linewidth=1.5)
-            ax.text(x=0.5, y=avg_acs+2, s=f"Avg ACS: {avg_acs:.1f}", color='#E63946', fontsize=10)
-            ax.set_title(f"{selected_player_bee}'s ACS by Agent & Map", color='#E63946', fontsize=14)
-            ax.set_ylabel("ACS", color='white'); ax.set_xlabel("Map", color='white')
-            ax.tick_params(colors='white')
-            ax.legend(title="Agent", loc='best', facecolor='#1a1a1a', labelcolor='white', title_fontsize=10, fontsize=9)
-            st.pyplot(fig_bee)
-        else:
-            st.info("No ACS data for selected filters.")
 
 # ── TAB 5: COMPARE ─────────────────────────────────────────────────────────────
 if st.session_state.active_tab == 5:
@@ -982,10 +940,10 @@ if st.session_state.active_tab == 5:
             'Killjoy':'Sentinel','Cypher':'Sentinel','Chamber':'Sentinel','Sage':'Sentinel','Deadlock':'Sentinel','Vyse':'Sentinel'
         }
         vct_benchmarks = {
-            'Duelist':    {'ACS':240,'KPR':0.90,'FBSR':0.55,'FKPR':0.18,'Atk_Entry':0.55},
-            'Initiator':  {'ACS':196,'KPR':0.90,'FD':2,'K+A per Round':1,'Assists':10.0},
-            'Controller': {'ACS':203,'KPR':0.90,'FD':2,'K+A per Round':1,'Multi_Kills':0.25},
-            'Sentinel':   {'ACS':200,'KPR':0.90,'FD':2,'Multi_Kills':0.25,'Anchor_Time':48.0},
+            'Duelist':    {'KPR':0.90,'FBSR':0.55,'FKPR':0.18,'Atk_Entry':0.55},
+            'Initiator':  {'KPR':0.90,'FD':2,'K+A per Round':1,'Assists':10.0},
+            'Controller': {'KPR':0.90,'FD':2,'K+A per Round':1,'Multi_Kills':0.25},
+            'Sentinel':   {'KPR':0.90,'FD':2,'Multi_Kills':0.25,'Anchor_Time':48.0},
         }
 
         filtered = player_df[
@@ -998,14 +956,14 @@ if st.session_state.active_tab == 5:
             filtered = filtered[filtered['Column 1'] == selected_map]
 
         if not filtered.empty:
-            for col in ['Rounds','Kills','Deaths','Assists','ACS','FK','FBSR','FKPR','KPR','Atk_Entry','FD','Multi_Kills']:
+            for col in ['Rounds','Kills','Deaths','Assists','FK','FBSR','FKPR','KPR','Atk_Entry','FD','Multi_Kills']:
                 if col in filtered.columns:
                     filtered[col] = pd.to_numeric(filtered[col].astype(str).str.replace('%','',regex=False), errors='coerce')
 
             agent_stats = filtered.groupby('Agent').agg(
                 Rounds=('Rounds','sum'), Kills=('Kills','sum'), Deaths=('Deaths','sum'),
                 Multi_Kills=('Multi_Kills','mean'), Assists=('Assists','mean'), Assist_Total=('Assists','sum'),
-                ACS=('ACS','mean'), FK=('FK','sum'), FBSR=('FBSR','mean'),
+                FK=('FK','sum'), FBSR=('FBSR','mean'),
                 FKPR=('FKPR','mean'), KPR=('KPR','mean'), Atk_Entry=('Atk_Entry','mean'),
                 FD=('FD','mean'), Anchor_Time=('Anchor_Time','mean')
             ).reset_index()
@@ -1030,7 +988,7 @@ if st.session_state.active_tab == 5:
                         val = role_agents[stat].mean() if stat in role_agents.columns else 0
                         player_avg[stat] = val if pd.notna(val) else 0
 
-                norm_base  = {'ACS':300,'K/D Ratio':2.0,'FK':0.3,'K+A per Round':1.2,'KPR':1.2,'FBSR':1.0,'FKPR':0.3,'Atk_Entry':1.0,'FD':20.0,'Assists':20.0,'Multi_Kills':0.3,'Anchor_Time':80.0}
+                norm_base  = {'K/D Ratio':2.0,'FK':0.3,'K+A per Round':1.2,'KPR':1.2,'FBSR':1.0,'FKPR':0.3,'Atk_Entry':1.0,'FD':20.0,'Assists':20.0,'Multi_Kills':0.3,'Anchor_Time':80.0}
                 categories       = list(benchmark.keys())
                 player_values    = [player_avg.get(s,0) / norm_base[s] for s in categories]
                 benchmark_values = [benchmark.get(s,0) / norm_base[s] for s in categories]
