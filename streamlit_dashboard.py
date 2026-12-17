@@ -6,7 +6,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 import base64
 
-
+# Must be the first Streamlit call on the page
+st.set_page_config(page_title="Valorant Scrim Dashboard", layout="wide")
 
 # ── Auth ───────────────────────────────────────────────────────────────────────
 USERNAME = "moon"
@@ -32,7 +33,6 @@ def get_base64_image(path):
         data = f.read()
     return base64.b64encode(data).decode()
 
-st.set_page_config(page_title="Valorant Scrim Dashboard", layout="wide")
 encoded_bg = get_base64_image("wallt.png")
 st.markdown(f"""
     <style>
@@ -60,12 +60,54 @@ def clean_players(df):
     """Merge spellings that differ only by spacing, capitals or hidden characters."""
     if 'Player' in df.columns:
         names = (df['Player'].str.normalize('NFKC')
-                 .str.replace(r'[​-‍﻿]', '', regex=True)
+                 .str.replace(r'[-‍﻿]', '', regex=True)
                  .str.split().str.join(' '))
         key = names.str.casefold()
         common = names.groupby(key).agg(lambda x: x.mode().iloc[0])
         df['Player'] = key.map(common)
     return df
+
+# ── Dates ──────────────────────────────────────────────────────────────────────
+# Standard format for every CSV: YYYY-MM-DD (e.g. 2026-12-09).
+# MM/DD/YYYY (e.g. 12/09/2026, month first) is also accepted so older sheets keep working.
+DATE_FORMATS = ['%Y-%m-%d', '%m/%d/%Y']
+
+def parse_dates(series):
+    """Parse a Date column using only the formats above, never guessing day vs month."""
+    text = series.astype(str).str.strip()
+    out = pd.Series(pd.NaT, index=series.index, dtype='datetime64[ns]')
+    for fmt in DATE_FORMATS:
+        out = out.fillna(pd.to_datetime(text, format=fmt, errors='coerce'))
+    return out
+
+def warn_bad_dates(df, name):
+    """Name the scrims whose Date the dashboard couldn't read."""
+    if 'Date' in df.columns:
+        bad = df[df['Date'].isna()]
+        if not bad.empty:
+            which = ', '.join((bad['Map'].astype(str) + ' vs ' + bad['Team'].astype(str)).head(10))
+            st.warning(f"⚠️ {name}: {len(bad)} scrim(s) have a date that isn't YYYY-MM-DD, "
+                       f"so date filters leave them out: {which}")
+
+# ── Data files ─────────────────────────────────────────────────────────────────
+ROUNDS_PATH  = "Advanced_Data-_Sheet1.csv"   # round-by-round (all 24 rounds)
+SUMMARY_PATH = "Scrim_Summary.csv"           # one row per scrim, when you can't log every round
+
+MATCH_COLS = [
+    'Date', 'Map', 'Team', 'Source', 'Start',
+    'First Pistol', 'First Rounds', 'First Half WR',
+    'Second Pistol', 'Second Rounds', 'Second Half WR',
+    'Atk_PP_Success', 'Def_PP_Success',
+    'Atk_PP_A', 'Atk_PP_B', 'Atk_PP_C',
+    'Def_PP_A', 'Def_PP_B', 'Def_PP_C',
+    'Atk 2nd', 'Def 2nd', 'Outcome'
+]
+NUMERIC_MATCH_COLS = [
+    'First Pistol', 'First Rounds', 'First Half WR',
+    'Second Pistol', 'Second Rounds', 'Second Half WR',
+    'Atk_PP_Success', 'Def_PP_Success',
+    'Atk_PP_A', 'Atk_PP_B', 'Atk_PP_C', 'Def_PP_A', 'Def_PP_B', 'Def_PP_C',
+]
 
 # ── Load CSVs ──────────────────────────────────────────────────────────────────
 try:
@@ -77,7 +119,7 @@ except Exception as e:
     st.warning(f"⚠️ Couldn't load form.csv: {e}")
 
 @st.cache_data
-def load_and_aggregate_matches(path="Advanced_Data-_Sheet1.csv", mtime=None):
+def load_and_aggregate_matches(path=ROUNDS_PATH, mtime=None):
     """Read round-level data and aggregate into match-level rows."""
     raw = pd.read_csv(path)
     raw.columns = raw.columns.str.strip()
@@ -85,9 +127,10 @@ def load_and_aggregate_matches(path="Advanced_Data-_Sheet1.csv", mtime=None):
         if col in raw.columns:
             raw[col] = raw[col].astype(str).str.strip().replace('nan', '')
     raw['Result'] = raw['Result'].replace({'Lost': 'Loss'})
+    raw['Date'] = parse_dates(raw['Date'])
 
     records = []
-    for (map_name, team, date), match in raw.groupby(['Map', 'Team', 'Date'], sort=False):
+    for (map_name, team, date), match in raw.groupby(['Map', 'Team', 'Date'], sort=False, dropna=False):
         match = match.sort_values('Round').reset_index(drop=True)
         r1  = match[match['Round'] == 1].iloc[0]  if len(match[match['Round'] == 1])  > 0 else None
         r13 = match[match['Round'] == 13].iloc[0] if len(match[match['Round'] == 13]) > 0 else None
@@ -147,21 +190,118 @@ def load_and_aggregate_matches(path="Advanced_Data-_Sheet1.csv", mtime=None):
         })
 
     out = pd.DataFrame(records)
-    col_order = [
-        'Date', 'Map', 'Team', 'Start',
-        'First Pistol', 'First Rounds', 'First Half WR',
-        'Second Pistol', 'Second Rounds', 'Second Half WR',
-        'Atk_PP_Success', 'Def_PP_Success',
-        'Atk_PP_A', 'Atk_PP_B', 'Atk_PP_C',
-        'Def_PP_A', 'Def_PP_B', 'Def_PP_C',
-        'Atk 2nd', 'Def 2nd', 'Outcome'
-    ]
-    out = out[[c for c in col_order if c in out.columns]]
+    out['Source'] = 'Rounds'
+    out = out[[c for c in MATCH_COLS if c in out.columns]]
     return out
 
 
 @st.cache_data
-def load_raw_rounds(path="Advanced_Data-_Sheet1.csv", mtime=None):
+def load_summary_matches(path=SUMMARY_PATH, mtime=None):
+    """Read the one-row-per-scrim summary sheet and turn it into the same
+    match-level rows that load_and_aggregate_matches produces.
+
+    Columns expected in Scrim_Summary.csv:
+      Date, Map, Team, Start (Attack/Defence),
+      First Pistol, Second Pistol           -> 1 = won, 0 = lost
+      Round 2 Won, Round 14 Won             -> 1 / 0, optional (2nd-round conversions)
+      Atk Won, Atk Lost, Def Won, Def Lost  -> rounds won/lost on each side (incl. OT)
+      Post Plants, Post Plants Won          -> attack rounds where we planted / won them, optional
+      Retakes, Retakes Won                  -> defence rounds where they planted / we won them, optional
+    Leave any optional cell blank if you don't know it.
+    """
+    s = pd.read_csv(path)
+    s.columns = s.columns.str.strip()
+    s = s.dropna(how='all')
+    s['Date'] = parse_dates(s['Date'])
+    if s.empty:
+        return pd.DataFrame(columns=MATCH_COLS)
+
+    for col in ['Map', 'Team', 'Start']:
+        if col not in s.columns:
+            s[col] = ''
+        s[col] = s[col].astype(str).str.strip().replace('nan', '')
+    s['Start'] = s['Start'].str.capitalize().replace({
+        'Atk': 'Attack', 'A': 'Attack', 'Def': 'Defence', 'D': 'Defence', 'Defense': 'Defence'
+    })
+
+    num_cols = ['First Pistol', 'Second Pistol', 'Round 2 Won', 'Round 14 Won',
+                'Atk Won', 'Atk Lost', 'Def Won', 'Def Lost',
+                'Post Plants', 'Post Plants Won', 'Retakes', 'Retakes Won']
+    for col in num_cols:
+        if col not in s.columns:
+            s[col] = None
+        s[col] = pd.to_numeric(s[col], errors='coerce')
+
+    def rate(won, played):
+        if pd.isna(won) or pd.isna(played) or played <= 0:
+            return None
+        return round(won / played, 2)
+
+    def conversion(pistol, second_round):
+        if pd.isna(pistol) or pd.isna(second_round):
+            return None
+        return ('W' if pistol == 1 else 'L') + ('W' if second_round == 1 else 'L')
+
+    records = []
+    for _, r in s.iterrows():
+        atk_wr = rate(r['Atk Won'], r['Atk Won'] + r['Atk Lost'])
+        def_wr = rate(r['Def Won'], r['Def Won'] + r['Def Lost'])
+        start_atk = r['Start'] == 'Attack'
+
+        if start_atk:
+            first_rounds, first_wr, second_rounds, second_wr = r['Atk Won'], atk_wr, r['Def Won'], def_wr
+            atk_2nd = conversion(r['First Pistol'],  r['Round 2 Won'])
+            def_2nd = conversion(r['Second Pistol'], r['Round 14 Won'])
+        else:
+            first_rounds, first_wr, second_rounds, second_wr = r['Def Won'], def_wr, r['Atk Won'], atk_wr
+            def_2nd = conversion(r['First Pistol'],  r['Round 2 Won'])
+            atk_2nd = conversion(r['Second Pistol'], r['Round 14 Won'])
+
+        won  = pd.Series([r['Atk Won'],  r['Def Won']]).sum()
+        lost = pd.Series([r['Atk Lost'], r['Def Lost']]).sum()
+        outcome = 'Win' if won > lost else 'Loss' if lost > won else 'Draw'
+
+        records.append({
+            'Date': r['Date'], 'Map': r['Map'], 'Team': r['Team'], 'Source': 'Summary',
+            'Start': r['Start'] or None,
+            'First Pistol': r['First Pistol'], 'First Rounds': first_rounds, 'First Half WR': first_wr,
+            'Second Pistol': r['Second Pistol'], 'Second Rounds': second_rounds, 'Second Half WR': second_wr,
+            'Atk_PP_Success': rate(r['Post Plants Won'], r['Post Plants']),
+            'Def_PP_Success': rate(r['Retakes Won'], r['Retakes']),
+            # Site-level post-plant needs round-by-round data
+            'Atk_PP_A': None, 'Atk_PP_B': None, 'Atk_PP_C': None,
+            'Def_PP_A': None, 'Def_PP_B': None, 'Def_PP_C': None,
+            'Atk 2nd': atk_2nd, 'Def 2nd': def_2nd,
+            'Outcome': outcome,
+        })
+
+    return pd.DataFrame(records, columns=MATCH_COLS)
+
+
+def combine_matches(detailed, summary):
+    """Stack round-by-round and summary scrims. If the same scrim (date + map + team)
+    is in both files, the round-by-round version wins."""
+    parts = [df for df in (detailed, summary) if df is not None and not df.empty]
+    if not parts:
+        return pd.DataFrame(columns=MATCH_COLS)
+
+    def match_key(df):
+        return (df['Date'].dt.date.astype(str) + '|' +
+                df['Map'].astype(str).str.strip().str.lower() + '|' +
+                df['Team'].astype(str).str.strip().str.lower())
+
+    if detailed is not None and not detailed.empty and summary is not None and not summary.empty:
+        summary = summary[~match_key(summary).isin(set(match_key(detailed)))]
+        parts = [detailed, summary]
+
+    combined = pd.concat(parts, ignore_index=True)
+    for col in NUMERIC_MATCH_COLS:
+        combined[col] = pd.to_numeric(combined[col], errors='coerce')
+    return combined[MATCH_COLS].sort_values('Date').reset_index(drop=True)
+
+
+@st.cache_data
+def load_raw_rounds(path=ROUNDS_PATH, mtime=None):
     """Return cleaned round-level data for round-grain analyses (e.g. site post-plant)."""
     raw = pd.read_csv(path)
     raw.columns = raw.columns.str.strip()
@@ -170,25 +310,42 @@ def load_raw_rounds(path="Advanced_Data-_Sheet1.csv", mtime=None):
             raw[col] = raw[col].astype(str).str.strip().replace('nan', '')
     raw['Result'] = raw['Result'].replace({'Lost': 'Loss'})
     if 'Date' in raw.columns:
-        raw['Date'] = pd.to_datetime(raw['Date'], errors='coerce')
+        raw['Date'] = parse_dates(raw['Date'])
     # Mark plant rounds
     raw['Planted'] = raw['Time at Plant'].notna() & (raw['Time at Plant'].astype(str).str.strip() != '')
     return raw
 
+detailed_df = pd.DataFrame()
+rounds_df   = pd.DataFrame()
 try:
-    score_df = load_and_aggregate_matches("Advanced_Data-_Sheet1.csv", os.path.getmtime("Advanced_Data-_Sheet1.csv"))
-    score_df['Date'] = pd.to_datetime(score_df['Date'], errors='coerce')
-    rounds_df = load_raw_rounds("Advanced_Data-_Sheet1.csv", os.path.getmtime("Advanced_Data-_Sheet1.csv"))
+    rounds_mtime = os.path.getmtime(ROUNDS_PATH)
+    detailed_df  = load_and_aggregate_matches(ROUNDS_PATH, rounds_mtime).copy()
+    rounds_df    = load_raw_rounds(ROUNDS_PATH, rounds_mtime)
 except Exception as e:
-    score_df = pd.DataFrame()
-    rounds_df = pd.DataFrame()
-    st.warning(f"⚠️ Couldn't load/aggregate Advanced_Data-_Sheet1.csv: {e}")
+    st.warning(f"⚠️ Couldn't load/aggregate {ROUNDS_PATH}: {e}")
 
+summary_df = pd.DataFrame()
+if os.path.exists(SUMMARY_PATH):
+    try:
+        summary_df = load_summary_matches(SUMMARY_PATH, os.path.getmtime(SUMMARY_PATH)).copy()
+    except Exception as e:
+        st.warning(f"⚠️ Couldn't load {SUMMARY_PATH}: {e}")
+
+score_df = combine_matches(detailed_df, summary_df)
+if not detailed_df.empty:
+    warn_bad_dates(detailed_df, ROUNDS_PATH)
+if not summary_df.empty:
+    warn_bad_dates(summary_df, SUMMARY_PATH)
+
+@st.cache_data
+def load_player_df(path="form.csv", mtime=None):
+    return clean_players(pd.read_csv(path))
+
+# Player win rate by agent comes from form.csv (foracs.csv is no longer needed)
 try:
-    foracs_df = clean_players(pd.read_csv("foracs.csv"))
+    agent_results_df = load_player_df("form.csv", os.path.getmtime("form.csv")).copy()
 except Exception as e:
-    foracs_df = pd.DataFrame()
-    st.warning(f"⚠️ Couldn't load foracs.csv: {e}")
+    agent_results_df = pd.DataFrame()
 
 # ── Tab navigation ─────────────────────────────────────────────────────────────
 if 'active_tab' not in st.session_state:
@@ -238,12 +395,14 @@ st.markdown("<hr style='margin:0.5rem 0;'>", unsafe_allow_html=True)
 if st.session_state.active_tab == 0:
     st.markdown("### 📅 Filter by Date Range")
 
-    if not score_df.empty and 'Date' in score_df.columns:
+    if not score_df.empty and score_df['Date'].notna().any():
         min_date = score_df['Date'].min().date()
         max_date = score_df['Date'].max().date()
         date_range = st.date_input("Select Date Range", value=(min_date, max_date), min_value=min_date, max_value=max_date, key="overview_date_range")
         if isinstance(date_range, tuple) and len(date_range) == 2:
             start_date_overview, end_date_overview = date_range
+        elif isinstance(date_range, tuple):
+            start_date_overview = end_date_overview = date_range[0]
         else:
             start_date_overview = end_date_overview = date_range
         filtered_score = score_df[
@@ -252,6 +411,11 @@ if st.session_state.active_tab == 0:
         ]
     else:
         filtered_score = score_df
+
+    if not filtered_score.empty:
+        n_rounds  = (filtered_score['Source'] == 'Rounds').sum()
+        n_summary = (filtered_score['Source'] == 'Summary').sum()
+        st.caption(f"{len(filtered_score)} scrims: {n_rounds} logged round by round, {n_summary} from the summary sheet.")
 
     st.subheader("Map Overview: Total Games, Wins, Draws, Losses, Win Rate")
     if not filtered_score.empty:
@@ -375,18 +539,18 @@ if st.session_state.active_tab == 1:
             st.info(f"No composition data for {selected_map}.")
 
     st.subheader("📊 Win Rate by Agent by Player")
-    if not foracs_df.empty and 'Result' in foracs_df.columns:
-        foracs_agg = foracs_df.groupby(['Player', 'Agent']).agg(
+    if not agent_results_df.empty and 'Result' in agent_results_df.columns:
+        agent_agg = agent_results_df.groupby(['Player', 'Agent']).agg(
             games=('Result', 'count'),
             wins=('Result', lambda x: (x.str.strip().str.lower() == 'win').sum())
         ).reset_index()
-        foracs_agg['Win Rate %'] = (foracs_agg['wins'] / foracs_agg['games'] * 100).round(1)
-        pivot       = foracs_agg.pivot_table(index='Player', columns='Agent', values='Win Rate %', aggfunc='mean')
-        pivot_wins  = foracs_agg.pivot_table(index='Player', columns='Agent', values='wins',      aggfunc='sum')
-        pivot_games = foracs_agg.pivot_table(index='Player', columns='Agent', values='games',     aggfunc='sum')
+        agent_agg['Win Rate %'] = (agent_agg['wins'] / agent_agg['games'] * 100).round(1)
+        pivot       = agent_agg.pivot_table(index='Player', columns='Agent', values='Win Rate %', aggfunc='mean')
+        pivot_wins  = agent_agg.pivot_table(index='Player', columns='Agent', values='wins',      aggfunc='sum')
+        pivot_games = agent_agg.pivot_table(index='Player', columns='Agent', values='games',     aggfunc='sum')
         if not pivot.empty:
-            all_players = sorted(foracs_df['Player'].dropna().unique())
-            all_agents  = sorted(foracs_df['Agent'].dropna().unique())
+            all_players = sorted(agent_results_df['Player'].dropna().unique())
+            all_agents  = sorted(agent_results_df['Agent'].dropna().unique())
             pivot       = pivot.reindex(index=all_players, columns=all_agents)
             pivot_wins  = pivot_wins.reindex(index=all_players, columns=all_agents)
             pivot_games = pivot_games.reindex(index=all_players, columns=all_agents)
@@ -429,14 +593,13 @@ if st.session_state.active_tab == 1:
             )
             st.plotly_chart(fig_heat, use_container_width=True)
     else:
-        st.info("No foracs data available.")
+        st.info("No player results in form.csv.")
 
 # ── TAB 2: ROUND INSIGHTS ──────────────────────────────────────────────────────
 if st.session_state.active_tab == 2:
     st.subheader("📈 Round Insights")
     if not score_df.empty:
         maps  = sorted(score_df['Map'].dropna().unique())
-        # FIX: use .dt.date to strip time component from dropdown
         dates = sorted(score_df['Date'].dropna().dt.date.unique())
 
         col1, col2 = st.columns(2)
@@ -449,6 +612,7 @@ if st.session_state.active_tab == 2:
             filtered_df = filtered_df[filtered_df['Map'] == selected_map]
         if start_date and end_date:
             filtered_df = filtered_df[(filtered_df['Date'].dt.date >= start_date) & (filtered_df['Date'].dt.date <= end_date)]
+        filtered_df = filtered_df.copy()
 
         def extract_wr(row, side):
             if pd.isna(row['Start']) or pd.isna(row['First Half WR']) or pd.isna(row['Second Half WR']):
@@ -459,10 +623,14 @@ if st.session_state.active_tab == 2:
                 return row['First Half WR'] if row['Start'] == 'Defence' else row['Second Half WR']
             return None
 
-        filtered_df['Atk WR Derived'] = filtered_df.apply(lambda row: extract_wr(row, 'Attack'),  axis=1)
-        filtered_df['Def WR Derived'] = filtered_df.apply(lambda row: extract_wr(row, 'Defence'), axis=1)
+        if not filtered_df.empty:
+            filtered_df['Atk WR Derived'] = pd.to_numeric(filtered_df.apply(lambda row: extract_wr(row, 'Attack'),  axis=1), errors='coerce')
+            filtered_df['Def WR Derived'] = pd.to_numeric(filtered_df.apply(lambda row: extract_wr(row, 'Defence'), axis=1), errors='coerce')
+        else:
+            filtered_df['Atk WR Derived'] = pd.Series(dtype=float)
+            filtered_df['Def WR Derived'] = pd.Series(dtype=float)
 
-        # FIX: format date for display only, after filtering is done
+        # Format date for display only, after filtering is done
         filtered_df['Date'] = filtered_df['Date'].dt.strftime('%Y-%m-%d')
 
         st.dataframe(filtered_df, use_container_width=True)
@@ -519,7 +687,7 @@ if st.session_state.active_tab == 2:
             plot_df, x='Map', y='Win Rate (%)', color='Side',
             color_discrete_map={'Attack': '#E63946', 'Defense': '#ffffff'},
             barmode='group',
-            text=plot_df['Win Rate (%)'].apply(lambda x: f"{x:.1f}%"),
+            text=plot_df['Win Rate (%)'].apply(lambda x: f"{x:.1f}%" if pd.notna(x) else ""),
             title="Attack vs Defense Win Rates by Map"
         )
         fig.update_traces(textposition='outside', marker_line_color='#333333', marker_line_width=1.2, width=0.4)
@@ -532,7 +700,7 @@ if st.session_state.active_tab == 2:
         )
         st.plotly_chart(fig, use_container_width=True)
 
-        # Post-plant stacked chart
+        # Post-plant grouped chart
         if 'Atk_PP_Success' in score_df.columns and 'Def_PP_Success' in score_df.columns:
             st.markdown("### 📊 Post-Plant Success Rate by Map")
             pp_df = filtered_df.groupby('Map').agg({
@@ -544,7 +712,7 @@ if st.session_state.active_tab == 2:
             sort_col   = [k for k, v in label_map.items() if v == sort_label][0]
             sort_order = st.radio("Order", ["Descending", "Ascending"], horizontal=True)
             ascending  = sort_order == "Ascending"
-            if pp_df['Atk_PP_Success'].max() <= 1.0:
+            if pp_df['Atk_PP_Success'].max() <= 1.0 or pd.isna(pp_df['Atk_PP_Success'].max()):
                 pp_df['Atk_PP_Success'] *= 100
                 pp_df['Def_PP_Success'] *= 100
             pp_df = pp_df.sort_values(by=sort_col, ascending=ascending)
@@ -553,7 +721,7 @@ if st.session_state.active_tab == 2:
             pp_df_long = pp_df.melt(id_vars='Map', var_name='Side', value_name='Post-Plant Success (%)')
             fig_pp = px.bar(
                 pp_df_long, x='Map', y='Post-Plant Success (%)', color='Side', barmode='group',
-                text=pp_df_long['Post-Plant Success (%)'].apply(lambda x: f"{x:.1f}%"),
+                text=pp_df_long['Post-Plant Success (%)'].apply(lambda x: f"{x:.1f}%" if pd.notna(x) else ""),
                 title="Post-Plant Success Rate (Attack vs Retake)",
                 color_discrete_map={'Post Plant': '#E63946', 'Retakes': '#ffffff'}
             )
@@ -571,6 +739,7 @@ if st.session_state.active_tab == 2:
         # ── Site-wise Post-Plant Breakdown (uses round-level data) ────────────
         if not rounds_df.empty:
             st.markdown("### 📍 Post-Plant Success by Site")
+            st.caption("Uses only scrims logged round by round. Summary-sheet scrims have no site data.")
 
             rd = rounds_df.copy()
             if start_date and end_date:
@@ -647,7 +816,8 @@ if st.session_state.active_tab == 2:
         st.markdown("### ⏱️ Attack Tempo & Win Rate")
         st.markdown(
             "Rounds bucketed by time of first engagement on attack. "
-            "Round starts at **1:40** — less time remaining = later entry."
+            "Round starts at **1:40** — less time remaining = later entry. "
+            "Uses only scrims logged round by round."
         )
 
         if not rounds_df.empty:
@@ -657,6 +827,7 @@ if st.session_state.active_tab == 2:
                 tempo_rd = tempo_rd[tempo_rd['Map'] == selected_map]
             if start_date and end_date:
                 tempo_rd = tempo_rd[(tempo_rd['Date'] >= pd.Timestamp(start_date)) & (tempo_rd['Date'] <= pd.Timestamp(end_date))]
+            tempo_rd = tempo_rd.copy()
 
             def time_to_seconds(t):
                 try:
@@ -687,7 +858,6 @@ if st.session_state.active_tab == 2:
                     'Early (1:16–1:40)':     '#f97316',
                 }
 
-                # FIX: line chart instead of bar chart
                 fig_tempo = go.Figure()
                 fig_tempo.add_trace(go.Scatter(
                     x=tempo_overall['Tempo'].astype(str),
@@ -792,23 +962,31 @@ if st.session_state.active_tab == 2:
 # ── TAB 3: PISTOL ──────────────────────────────────────────────────────────────
 if st.session_state.active_tab == 3:
     st.subheader("🔫 Pistol Round Win Rate by Map")
-    if not score_df.empty:
-        min_date = score_df['Date'].min()
-        max_date = score_df['Date'].max()
+    if not score_df.empty and score_df['Date'].notna().any():
+        min_date = score_df['Date'].min().date()
+        max_date = score_df['Date'].max().date()
         picked = st.date_input(
-            "Select Date Range", value=(min_date, max_date), min_value=min_date, max_value=max_date
+            "Select Date Range", value=(min_date, max_date), min_value=min_date, max_value=max_date,
+            key="pistol_date_range"
         )
-        start_date, end_date = picked if len(picked) == 2 else (picked[0], picked[0])
+        if isinstance(picked, tuple) and len(picked) == 2:
+            start_date, end_date = picked
+        elif isinstance(picked, tuple):
+            start_date = end_date = picked[0]
+        else:
+            start_date = end_date = picked
         filtered_df = score_df[
-            (score_df['Date'] >= pd.to_datetime(start_date)) &
-            (score_df['Date'] <= pd.to_datetime(end_date))
-        ]
-        filtered_df['Total Pistols Won'] = filtered_df['First Pistol'] + filtered_df['Second Pistol']
+            (score_df['Date'].dt.date >= start_date) &
+            (score_df['Date'].dt.date <= end_date)
+        ].copy()
+        # Count only pistols that were actually recorded (summary rows may leave them blank)
+        filtered_df['Pistols Won']    = filtered_df[['First Pistol', 'Second Pistol']].sum(axis=1, min_count=1)
+        filtered_df['Pistols Played'] = filtered_df[['First Pistol', 'Second Pistol']].notna().sum(axis=1)
         grouped = filtered_df.groupby('Map').agg(
-            Total_Pistols_Won=('Total Pistols Won', 'sum'),
-            Total_Pistols_Played=('Map', 'count')
+            Total_Pistols_Won=('Pistols Won', 'sum'),
+            Total_Pistols_Played=('Pistols Played', 'sum')
         ).reset_index()
-        grouped['Total_Pistols_Played'] *= 2
+        grouped = grouped[grouped['Total_Pistols_Played'] > 0]
         grouped['Pistol Win Rate (%)'] = (grouped['Total_Pistols_Won'] / grouped['Total_Pistols_Played']) * 100
         grouped = grouped.sort_values(by='Pistol Win Rate (%)', ascending=False)
         fig_pistol = px.bar(
@@ -878,17 +1056,16 @@ if st.session_state.active_tab == 3:
 if st.session_state.active_tab == 4:
     st.subheader("🧑‍💼 Player Agent Stats")
     try:
-        player_df = clean_players(pd.read_csv("form.csv"))
+        player_df = load_player_df("form.csv", os.path.getmtime("form.csv")).copy()
     except Exception as e:
         st.warning(f"Could not load player data: {e}")
         player_df = pd.DataFrame()
 
     if not player_df.empty:
-        player_df['Date'] = pd.to_datetime(player_df['Date'], errors='coerce')
-        # FIX: don't drop rows with missing dates — keeps SiuFatBB, Sharks etc.
+        player_df['Date'] = parse_dates(player_df['Date'])
+        # Don't drop rows with missing dates — keeps SiuFatBB, Sharks etc.
         all_players = sorted(player_df['Player'].dropna().unique())
         all_maps    = sorted(player_df['Column 1'].dropna().unique())
-        # FIX: use dropna() only for computing min/max date range
         min_date = player_df['Date'].dropna().min().date()
         max_date = player_df['Date'].dropna().max().date()
         col1, col2 = st.columns(2)
@@ -898,7 +1075,7 @@ if st.session_state.active_tab == 4:
         selected_map    = col2.selectbox("Filter by Map:", ["All"] + all_maps)
         filtered = player_df[
             (player_df['Player'] == selected_player) &
-            # FIX: players without dates always included (NaT comparison returns False, so they pass through)
+            # Players without dates always included
             (player_df['Date'].isna() | (player_df['Date'].dt.date >= start_date)) &
             (player_df['Date'].isna() | (player_df['Date'].dt.date <= end_date))
         ]
@@ -925,17 +1102,15 @@ if st.session_state.active_tab == 4:
 if st.session_state.active_tab == 5:
     st.subheader("🎚 Player vs VCT Benchmark Comparison")
     try:
-        player_df = clean_players(pd.read_csv("form.csv"))
+        player_df = load_player_df("form.csv", os.path.getmtime("form.csv")).copy()
     except Exception as e:
         st.warning(f"Could not load player data: {e}")
         player_df = pd.DataFrame()
 
     if not player_df.empty:
-        player_df['Date'] = pd.to_datetime(player_df['Date'], errors='coerce')
-        # FIX: don't drop rows with missing dates — keeps SiuFatBB, Sharks etc.
+        player_df['Date'] = parse_dates(player_df['Date'])
         all_players = sorted(player_df['Player'].dropna().unique())
         all_maps    = sorted(player_df['Column 1'].dropna().unique())
-        # FIX: use dropna() only for computing min/max date range
         min_date = player_df['Date'].dropna().min().date()
         max_date = player_df['Date'].dropna().max().date()
         col1, col2 = st.columns(2)
@@ -959,12 +1134,11 @@ if st.session_state.active_tab == 5:
 
         filtered = player_df[
             (player_df['Player'] == selected_player) &
-            # FIX: players without dates always included
             (player_df['Date'].isna() | (player_df['Date'].dt.date >= start_date)) &
             (player_df['Date'].isna() | (player_df['Date'].dt.date <= end_date))
-        ]
+        ].copy()
         if selected_map != "All":
-            filtered = filtered[filtered['Column 1'] == selected_map]
+            filtered = filtered[filtered['Column 1'] == selected_map].copy()
 
         if not filtered.empty:
             for col in ['Rounds','Kills','Deaths','Assists','FK','FBSR','FKPR','KPR','Atk_Entry','FD','Multi_Kills']:
